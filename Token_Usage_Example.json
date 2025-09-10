@@ -1,0 +1,337 @@
+{
+  "name": "Token_Usage Example",
+  "nodes": [
+    {
+      "parameters": {
+        "resource": "execution",
+        "operation": "get",
+        "executionId": "={{ $('Start').item.json.execution_id }}",
+        "options": {
+          "activeWorkflows": true
+        },
+        "requestOptions": {}
+      },
+      "id": "28697ddb-f674-425b-9c34-0da7fd717fd0",
+      "name": "Get an execution",
+      "type": "n8n-nodes-base.n8n",
+      "position": [
+        -1080,
+        380
+      ],
+      "typeVersion": 1,
+      "credentials": {
+        "n8nApi": {
+          "id": "hDISRXsdyXuK2kcg",
+          "name": "n8n account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "execution_id"
+            },
+            {
+              "name": "user_id"
+            },
+            {
+              "name": "reference_id"
+            },
+            {
+              "name": "message_id"
+            },
+            {
+              "name": "conversation_id"
+            },
+            {
+              "name": "phone_number"
+            }
+          ]
+        }
+      },
+      "id": "a2171c8f-fe03-4393-a530-812e68bbc24b",
+      "name": "Start",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "position": [
+        -1300,
+        380
+      ],
+      "typeVersion": 1.1
+    },
+    {
+      "parameters": {
+        "content": "### Sticky Note \n- 🆕 Use the last \"Execute Workflow\" version\n- ⚠️ Always run at the end of the workflow  \n- ⚙️ Disable “Wait until finished”  \n- 🆔 Requires `execution_id` and other values to be used in postgres nodes\n- 📊 Extracts token usage metrics and used models\n- Any changes in Start node *demands* creating new \"Execute Workflow\" nodes to recognize the new parameters - still don't know why.\n\n\nSource: https://n8n.io/workflows/7265-track-and-monitor-ai-token-usage-metrics-for-openai-and-gemini-models/",
+        "height": 244,
+        "width": 448
+      },
+      "id": "625b18e1-7f21-412d-ab79-8a1148cecf0f",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -1300,
+        560
+      ],
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $('Get an execution').item.json;\nconst runData = data?.data?.resultData?.runData ?? data?.resultData?.runData ?? data?.runData ?? data;\nconst totals = {\n  completionTokens: 0,\n  promptTokens: 0,\n  totalTokens: 0,\n  audioSeconds: 0\n};\nconst detailedUsages = [];\nconst seen = new Set();\n\nfunction normalizeUsage(usage) {\n  if (!usage || typeof usage !== 'object') return null;\n  const completionTokens = usage.completionTokens ?? usage.completion_tokens ?? usage.completion_token ?? null;\n  const promptTokens = usage.promptTokens ?? usage.prompt_tokens ?? usage.prompt_token ?? null;\n  const totalTokens = usage.totalTokens ?? usage.total_tokens ?? usage.total_token ?? null;\n  if (\n    typeof completionTokens === 'number' &amp;&amp;\n    typeof promptTokens === 'number' &amp;&amp;\n    typeof totalTokens === 'number'\n  ) {\n    return { completionTokens, promptTokens, totalTokens };\n  }\n  return null;\n}\n\nfunction addUsage(usage, modelName, prefix) {\n  const sig = `${usage.promptTokens}|${usage.completionTokens}|${usage.totalTokens}`;\n  if (seen.has(sig)) return;\n  seen.add(sig);\n  totals.completionTokens += usage.completionTokens;\n  totals.promptTokens += usage.promptTokens;\n  totals.totalTokens += usage.totalTokens;\n  detailedUsages.push({ model_name: modelName || 'unknown', usage, source: prefix });\n}\n\nfunction addAudio(seconds, prefix) {\n  const s = Number(seconds);\n  if (!Number.isFinite(s)) return;\n  const sig = `audio|${prefix}|${s}`;\n  if (seen.has(sig)) return;\n  seen.add(sig);\n  totals.audioSeconds += s;\n  detailedUsages.push({ model_name: null, usage: { type: 'duration', seconds: s }, source: prefix });\n}\n\nfunction walk(obj, path = 'root', parent = null, keyInParent = null) {\n  if (!obj || typeof obj !== 'object') return;\n\n  if ('usage' in obj) {\n    if (obj.usage &amp;&amp; (typeof obj.usage === 'object')) {\n      if (obj.usage.type === 'duration' &amp;&amp; typeof obj.usage.seconds === 'number') {\n        addAudio(obj.usage.seconds, `${path}.usage.duration`);\n      } else {\n        const usageNorm = normalizeUsage(obj.usage);\n        if (usageNorm) {\n          let modelName = 'unknown';\n          if ('model_name' in obj) modelName = obj.model_name;\n          else if (parent &amp;&amp; parent.response_metadata?.model_name) modelName = parent.response_metadata.model_name;\n          else if (parent &amp;&amp; parent.model_name) modelName = parent.model_name;\n          addUsage(usageNorm, modelName, `${path}.usage`);\n        }\n      }\n    }\n  }\n\n  if ('tokenUsage' in obj) {\n    const usageNorm = normalizeUsage(obj.tokenUsage);\n    let modelName = 'unknown';\n    if ('model_name' in obj) modelName = obj.model_name;\n    else if (parent &amp;&amp; parent.response_metadata?.model_name) modelName = parent.response_metadata.model_name;\n    else if (parent &amp;&amp; parent.model_name) modelName = parent.model_name;\n    if (usageNorm) {\n      addUsage(usageNorm, modelName, `${path}.tokenUsage`);\n    }\n  }\n\n  if (obj.response_metadata &amp;&amp; obj.response_metadata.usage) {\n    const usage = normalizeUsage(obj.response_metadata.usage);\n    const modelName = obj.response_metadata.model_name ?? 'unknown';\n    if (usage) addUsage(usage, modelName, `${path}.response_metadata`);\n  }\n\n  if (Array.isArray(obj)) {\n    for (let i = 0; i &lt; obj.length; i++) {\n      walk(obj[i], `${path}[${i}]`, obj, i);\n    }\n  } else {\n    for (const key in obj) {\n      if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;\n      if (key !== 'response_metadata') {\n        walk(obj[key], `${path}.${key}`, obj, key);\n      }\n    }\n  }\n}\n\nwalk(runData);\n\nreturn [\n  {\n    json: {\n      totals,\n      detailedUsages\n    },\n    pairedItem: [{ item: 0 }]\n  }\n];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -700,
+        380
+      ],
+      "id": "5e2c7140-6d9d-4a2e-81c7-98c791f31a5d",
+      "name": "Map JSON"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n    p.id,\n    p.supplier,\n    p.token_type,\n    p.data_type,\n    p.model,\n    p.training_hour,\n    p.input,\n    p.cached_input,\n    p.output,\n    p.estimated_cost,\n    p.notes,\n    u.billing_factor\nFROM\n    llm_api_pricing p\nCROSS JOIN\n    (SELECT billing_factor FROM user_profiles WHERE user_id = '{{ $('Start').item.json.user_id }}') u",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        -900,
+        380
+      ],
+      "id": "15dc5cd7-1e62-48f7-892e-c353f0822bca",
+      "name": "get_api_pricing",
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "l9oDMabOfFqdmfYE",
+          "name": "Postgres - WhatsApp"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const detailed = $('Map JSON').item.json.detailedUsages;\nconst pricingRows = $('get_api_pricing').all().map(i =&gt; i.json);\n\nconst totals = {\n  completionTokens: 0,\n  costCompletionTokens: 0,\n  priceCompletionTokens: 0,\n  promptTokens: 0,\n  costPromptTokens: 0,\n  pricePromptTokens: 0,\n  totalTokens: 0,\n  costTotalTokens: 0,\n  priceTotalTokens: 0,\n  audioSeconds: 0,\n  costAudioSeconds: 0,\n  priceAudioSeconds: 0,\n  costTotal: 0,\n  priceTotal: 0\n};\n\nfunction findPricing(model) {\n  const key = (model+'').toLowerCase();\n  return pricingRows.find(r =&gt; r.model &amp;&amp; r.model.toLowerCase() === key) || null;\n}\n\nconst defaultAudioCostPerSecond = 0.006 / 60; \nconst resultDetailed = [];\nlet audioCostPerSecond = defaultAudioCostPerSecond;\n\nfor (const entry of detailed) {\n  if (entry.usage) {\n    const u = entry.usage;\n    let model = (!entry.model_name &amp;&amp; u.type) ? 'gpt-4o-transcribe' : (entry.model_name || null);\n    if (model == 'unknown') model = 'deepseek-chat';\n    const pr = findPricing(model);\n    let ic = 1, oc = 1, pf = 10;\n    if (pr) {\n      ic = Number(pr.input) || 1;\n      oc = Number(pr.output) || 1;\n      pf = Number(pr.billing_factor) || 10; \n      audioCostPerSecond = Number(pr.estimated_cost) / 60 || defaultAudioCostPerSecond;\n    }\n\n    const costPromptTokens = (u.promptTokens || 0) * ic / 1000000;\n    const costCompletionTokens = (u.completionTokens || 0) * oc / 1000000;\n    const costTotalTokens = costPromptTokens + costCompletionTokens;\n\n    const pricePromptTokens = costPromptTokens * pf;\n    const priceCompletionTokens = costCompletionTokens * pf;\n    const priceTotalTokens = pricePromptTokens + priceCompletionTokens;\n\n    totals.completionTokens += u.completionTokens || 0;\n    totals.costCompletionTokens += costCompletionTokens;\n    totals.priceCompletionTokens += priceCompletionTokens;\n    totals.promptTokens += u.promptTokens || 0;\n    totals.costPromptTokens += costPromptTokens;\n    totals.pricePromptTokens += pricePromptTokens;\n    totals.totalTokens += u.totalTokens || 0;\n    totals.costTotalTokens += costTotalTokens;\n    totals.priceTotalTokens += priceTotalTokens;\n\n    const audioSeconds = u.seconds || 0;\n    const costAudioSeconds = audioSeconds * audioCostPerSecond;\n    const priceAudioSeconds = costAudioSeconds * pf; \n    totals.audioSeconds += audioSeconds;\n    totals.costAudioSeconds += costAudioSeconds;\n    totals.priceAudioSeconds += priceAudioSeconds;\n\n    totals.costTotal += costTotalTokens + costAudioSeconds;\n    totals.priceTotal += priceTotalTokens + priceAudioSeconds;\n\n    const detailedItem = {\n      completionTokens: u.completionTokens || 0,\n      costCompletionTokens,\n      priceCompletionTokens,\n      promptTokens: u.promptTokens || 0,\n      costPromptTokens,\n      pricePromptTokens,\n      totalTokens: u.totalTokens || 0,\n      costTotalTokens,\n      priceTotalTokens,\n      audioSeconds,\n      costAudioSeconds,\n      priceAudioSeconds,\n      model_name: model,\n    };\n    resultDetailed.push(detailedItem);\n  }\n}\n\nreturn [{\n  json: {\n    totals,\n    detailedUsages: resultDetailed,\n  }\n}];\n"
+      },
+      "id": "8e797ae1-eb80-449a-b9ad-0e4b0c5fa6d0",
+      "name": "return_totals",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        -480,
+        380
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Only insert if user has sufficient credits\nINSERT INTO credit_transactions (\n    user_id,\n    type,\n    credits,\n    balance_after,\n    description,\n    reference_id,\n    metadata\n) \nSELECT \n    '{{ $('Start').item.json.user_id }}',\n    'usage',\n    {{ $json.totals.priceTotal }}::numeric * -1,\n    current_balance - {{ $json.totals.priceTotal }}::numeric,\n    'WhatsApp inbound message processing',\n    '{{ $('Start').item.json.message_id }}',\n    jsonb_build_object(\n        'message_id', '{{ $('Start').item.json.message_id }}',\n        'conversation_id', '{{ $('Start').item.json.conversation_id }}',\n        'phone_number', '{{ $('Start').item.json.phone_number }}',\n        'direction', 'inbound',\n        'processed_at', NOW(),\n        'totals', '{{ JSON.stringify($('return_totals').item.json.totals) }}'::jsonb,\n        'detailedUsages', '{{ JSON.stringify($('return_totals').item.json.detailedUsages) }}'::jsonb,\n        'current_balance_before',current_balance\n    )\nFROM (\n    SELECT COALESCE(SUM(credits), 0) as current_balance\n    FROM credit_transactions \n    WHERE user_id = '{{ $('Start').item.json.user_id }}'\n) balance_check\nWHERE current_balance &gt;= 1\nRETURNING id;\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        -280,
+        380
+      ],
+      "id": "354b000f-86b8-47c5-b04b-c73a7d550e09",
+      "name": "credit_transaction",
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "l9oDMabOfFqdmfYE",
+          "name": "Postgres - WhatsApp"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        380
+      ],
+      "id": "27542eb3-cf7b-4d21-b68b-3c1462fb574d",
+      "name": "END - No Operation, do nothing"
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "gFisl8S7Ri7wCUfx",
+          "mode": "list",
+          "cachedResultName": "Token_Usage"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "execution_id",
+              "displayName": "execution_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "user_id",
+              "displayName": "user_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "reference_id",
+              "displayName": "reference_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "message_id",
+              "displayName": "message_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "conversation_id",
+              "displayName": "conversation_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "phone_number",
+              "displayName": "phone_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        -760,
+        640
+      ],
+      "id": "2510c0db-97ed-45fe-a153-f509349ce651",
+      "name": "Execute Workflow v.03"
+    }
+  ],
+  "pinData": {
+    "Start": [
+      {
+        "json": {
+          "execution_id": "29490",
+          "user_id": "user-1234",
+          "reference_id": "ref-5678",
+          "message_id": "msg-9012",
+          "conversation_id": "conv-3456",
+          "phone_number": "351900000000"
+        }
+      }
+    ]
+  },
+  "connections": {
+    "Get an execution": {
+      "main": [
+        [
+          {
+            "node": "get_api_pricing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "Get an execution",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "get_api_pricing": {
+      "main": [
+        [
+          {
+            "node": "Map JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map JSON": {
+      "main": [
+        [
+          {
+            "node": "return_totals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "return_totals": {
+      "main": [
+        [
+          {
+            "node": "credit_transaction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "credit_transaction": {
+      "main": [
+        [
+          {
+            "node": "END - No Operation, do nothing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "b83d8c51-a53a-4205-a53d-3726a0c07ac1",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "6a5296d28be02fcbf8b24446cb44fc5a048ee18fd00bb0e3d8f9f9252d8d9cc1"
+  },
+  "id": "hmC8vnNL73g7W11E",
+  "tags": []
+}
